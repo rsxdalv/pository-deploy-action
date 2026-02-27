@@ -15,13 +15,13 @@ inputs:
   use-oidc:
     description: >
       Authenticate via GitHub OIDC instead of a static API key.
-      The calling workflow must have `id-token: write` permission.
+      The calling workflow must have id-token: write permission.
       The Pository server must have OIDC support enabled.
       When true, api-key is not required.
     required: false
     default: 'false'
   oidc-audience:
-    description: 'OIDC token audience; must match the server\'s oidcAudience setting'
+    description: "OIDC token audience; must match the server's oidcAudience setting"
     required: false
     default: 'pository'
   file:
