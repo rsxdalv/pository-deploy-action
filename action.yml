@@ -7,8 +7,23 @@ inputs:
     description: 'URL of the Pository instance (e.g., https://pository.example.com)'
     required: true
   api-key:
-    description: 'API key with write permission for the Pository instance'
-    required: true
+    description: >
+      API key with write permission for the Pository instance.
+      Required unless use-oidc is true.
+    required: false
+    default: ''
+  use-oidc:
+    description: >
+      Authenticate via GitHub OIDC instead of a static API key.
+      The calling workflow must have `id-token: write` permission.
+      The Pository server must have OIDC support enabled.
+      When true, api-key is not required.
+    required: false
+    default: 'false'
+  oidc-audience:
+    description: 'OIDC token audience; must match the server\'s oidcAudience setting'
+    required: false
+    default: 'pository'
   file:
     description: >
       Path(s) to the Debian package file(s) to upload.
@@ -53,8 +68,10 @@ runs:
           echo "::error::Host URL is required"
           exit 1
         fi
-        if [ -z "${{ inputs.api-key }}" ]; then
-          echo "::error::API key is required"
+
+        # Validate auth: either api-key or use-oidc must be set
+        if [ "${{ inputs.use-oidc }}" != "true" ] && [ -z "${{ inputs.api-key }}" ]; then
+          echo "::error::Either api-key or use-oidc: true is required"
           exit 1
         fi
 
@@ -99,12 +116,34 @@ runs:
 
         echo "✓ All inputs validated successfully"
 
+    - name: Fetch OIDC token
+      id: oidc-token
+      if: inputs.use-oidc == 'true'
+      shell: bash
+      run: |
+        if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+          echo "::error::OIDC token request URL not available. Ensure the workflow has 'id-token: write' permission."
+          exit 1
+        fi
+        TOKEN=$(curl -sSfL \
+          -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+          "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${{ inputs.oidc-audience }}" \
+          | jq -r '.value')
+        if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
+          echo "::error::Failed to obtain OIDC token"
+          exit 1
+        fi
+        echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+        echo "✓ OIDC token obtained"
+
     - name: Upload packages to Pository
       id: upload
       shell: bash
       env:
         POSITORY_HOST: ${{ inputs.host }}
         POSITORY_API_KEY: ${{ inputs.api-key }}
+        OIDC_TOKEN: ${{ steps.oidc-token.outputs.token }}
+        USE_OIDC: ${{ inputs.use-oidc }}
         REPO: ${{ inputs.repo }}
         DIST: ${{ inputs.distribution }}
         COMPONENT: ${{ inputs.component }}
@@ -114,6 +153,11 @@ runs:
         echo "Repository:   ${REPO}"
         echo "Distribution: ${DIST}"
         echo "Component:    ${COMPONENT}"
+        if [ "${USE_OIDC}" = "true" ]; then
+          echo "Auth:         OIDC (GitHub identity)"
+        else
+          echo "Auth:         API key"
+        fi
         echo ""
 
         UPLOAD_COUNT=0
@@ -159,8 +203,15 @@ runs:
             RESPONSE_FILE=$(mktemp /tmp/pository-response-XXXXXX.json)
           fi
 
+          # Build the auth header depending on auth method
+          if [ "${USE_OIDC}" = "true" ]; then
+            AUTH_ARGS=(-H "Authorization: Bearer ${OIDC_TOKEN}")
+          else
+            AUTH_ARGS=(-H "X-Api-Key: ${POSITORY_API_KEY}")
+          fi
+
           HTTP_CODE=$(curl -X POST "${POSITORY_HOST}/api/v1/packages" \
-            -H "X-Api-Key: ${POSITORY_API_KEY}" \
+            "${AUTH_ARGS[@]}" \
             -F "repo=${REPO}" \
             -F "distribution=${DIST}" \
             -F "component=${COMPONENT}" \
