@@ -148,6 +148,12 @@ runs:
         DIST: ${{ inputs.distribution }}
         COMPONENT: ${{ inputs.component }}
       run: |
+        # Normalize host: add https:// scheme if missing, strip trailing slash.
+        # Without this, bare hostnames default to HTTP and hit nginx's 1 MB
+        # body limit before the HTTPS redirect, causing a spurious 413.
+        [[ "$POSITORY_HOST" != http://* && "$POSITORY_HOST" != https://* ]] && POSITORY_HOST="https://$POSITORY_HOST"
+        POSITORY_HOST="${POSITORY_HOST%/}"
+
         echo "Uploading to Pository..."
         echo "Host:         ${POSITORY_HOST}"
         echo "Repository:   ${REPO}"
